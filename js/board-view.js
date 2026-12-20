@@ -49,6 +49,54 @@ export function viewBoxFor(expansion) {
   return `${f((b.minX - m) * S)} ${f((b.minY - m) * S)} ${f((b.maxX - b.minX + 2 * m) * S)} ${f((b.maxY - b.minY + 2 * m) * S)}`;
 }
 
+// water bands, outermost first: [class, how far it reaches past the coast]
+const WATER = [['w-edge', 0.56 * S], ['w-deep', 0.52 * S], ['w-shallow', 0.2 * S]];
+
+/** The island's outline as SVG points, walked from the ordered ring of coastal edges (null if it doesn't close). */
+function coastPoints(geo) {
+  const ring = geo.coast;
+  if (!ring || ring.length < 3) return null;
+  const E = geo.edges;
+  const first = E[ring[0]], second = E[ring[1]];
+  let at = second.v.includes(first.v[0]) ? first.v[1] : first.v[0];
+  const start = at;
+  const out = [];
+  for (const id of ring) {
+    const e = E[id];
+    if (!e.v.includes(at)) return null;
+    out.push(`${f(geo.vertices[at].x * S)},${f(geo.vertices[at].y * S)}`);
+    at = e.v[0] === at ? e.v[1] : e.v[0];
+  }
+  return at === start ? out.join(' ') : null;
+}
+
+function harborCenter(geo, edge) {
+  const e = geo.edges[edge];
+  const [ox, oy] = geo.outward[edge];
+  return [(e.x + ox * 0.62) * S, (e.y + oy * 0.62) * S];
+}
+
+/** A few small wave marks scattered over open water, clear of the island and the harbors. */
+function waveMarks(geo, harbors) {
+  const b = geo.bounds, m = 0.15;
+  const x0 = (b.minX - m) * S, x1 = (b.maxX + m) * S, y0 = (b.minY - m) * S, y1 = (b.maxY + m) * S;
+  const clearLand = S + 0.56 * S + 0.3 * S;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, dy = 1.2 * S, dx = 2.4 * S;
+  const marks = [];
+  // a staggered grid, mirrored about the middle so the marks balance left/right and top/bottom
+  for (let j = -Math.ceil((cy - y0) / dy); j * dy <= y1 - cy; j++) {
+    const y = cy + j * dy;
+    if (y < y0 + 0.4 * S || y > y1 - 0.4 * S) continue;
+    for (let x = cx + (j % 2 ? dx / 2 : 0) - Math.ceil((cx - x0) / dx) * dx; x <= x1; x += dx) {
+      if (x < x0 + 0.45 * S || x > x1 - 0.45 * S) continue;
+      if (geo.hexes.some(h => Math.hypot(h.x * S - x, h.y * S - y) < clearLand)) continue;
+      if (harbors.some(([hx, hy]) => Math.hypot(hx - x, hy - y) < 0.8 * S)) continue;
+      marks.push(`<path d="M${f(x - 0.17 * S)} ${f(y)}q${f(0.085 * S)} ${f(-0.09 * S)} ${f(0.17 * S)} 0t${f(0.17 * S)} 0"/>`);
+    }
+  }
+  return `<g class="waves">${marks.join('')}</g>`;
+}
+
 function token(hx, x, y) {
   if (!hx.number) return '';
   const red = hx.number === 6 || hx.number === 8;
@@ -99,17 +147,24 @@ export function boardMarkup(state, view = {}) {
   const colors = view.colors || state.players.map(p => colorHex(p.color));
   const out = [];
 
-  // water: the sea frame and the channels between tiles, as one calm shape
-  out.push('<g class="sea">');
-  for (const h of [...geo.sea, ...geo.hexes]) out.push(`<polygon points="${pts(hexCorners(h.x, h.y, 1.0))}" class="sea-hex"/>`);
+  // water: open sea is the board's background; the island sits in a ring of deeper water with a light
+  // edge, and pale shallows run along the coast and between the tiles
+  const coast = coastPoints(geo);
+  out.push('<g class="water">');
+  for (const [cls, grow] of WATER) {
+    const shape = coast
+      ? `<polygon points="${coast}"/>`
+      : geo.hexes.map(h => `<polygon points="${pts(hexCorners(h.x, h.y, 1.0))}"/>`).join('');
+    out.push(`<g class="${cls}" stroke-width="${f(2 * grow)}">${shape}</g>`);
+  }
+  out.push(waveMarks(geo, state.harbors.map(hb => harborCenter(geo, hb.edge))));
   out.push('</g>');
 
   // harbors
   out.push('<g class="harbors">');
   for (const hb of state.harbors) {
     const e = geo.edges[hb.edge];
-    const [ox, oy] = geo.outward[hb.edge];
-    const cx = (e.x + ox * 0.62) * S, cy = (e.y + oy * 0.62) * S;
+    const [cx, cy] = harborCenter(geo, hb.edge);
     for (const v of e.v) {
       const vx = geo.vertices[v].x * S, vy = geo.vertices[v].y * S;
       out.push(`<line x1="${f(vx + (cx - vx) * 0.18)}" y1="${f(vy + (cy - vy) * 0.18)}" x2="${f(vx + (cx - vx) * 0.78)}" y2="${f(vy + (cy - vy) * 0.78)}" class="pier"/>`);
