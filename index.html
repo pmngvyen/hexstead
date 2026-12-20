@@ -51,63 +51,81 @@
 
   <!-- Local game setup -->
   <section id="local" class="screen setup" hidden>
-    <div class="setup-panel">
-      <button type="button" class="link back" data-nav="home">Back</button>
-      <h1>Play on this device</h1>
-      <p class="sub">Play against bots, or pass the device between friends.</p>
+    <div class="setup-panel local-panel">
+      <div class="setup-head">
+        <button type="button" class="link back" data-nav="home">Back</button>
+        <div class="head-text">
+          <h1>Play on this device</h1>
+          <p class="sub">Play against bots, or pass the device between friends.</p>
+        </div>
+      </div>
 
-      <fieldset class="board-pick">
-        <legend>Island</legend>
-        <label class="pick"><input type="radio" name="local-board" value="base" checked><span><b>Standard</b><small>19 hexes, 2–4 players</small></span></label>
-        <label class="pick"><input type="radio" name="local-board" value="ext"><span><b>Large: 5–6 player expansion</b><small>30 hexes, up to 6 players</small></span></label>
-      </fieldset>
+      <div class="setup-col">
+        <fieldset class="board-pick">
+          <legend>Island</legend>
+          <label class="pick"><input type="radio" name="local-board" value="base" checked><span><b>Standard</b><small>19 hexes, 2–4 players</small></span></label>
+          <label class="pick"><input type="radio" name="local-board" value="ext"><span><b>Large: 5–6 player expansion</b><small>30 hexes, up to 6 players</small></span></label>
+        </fieldset>
+      </div>
 
-      <h2 class="h-sub">Players</h2>
-      <ol class="seat-list" id="local-seats"></ol>
-      <button type="button" class="btn ghost small" id="local-add">Add a player</button>
+      <div class="setup-col">
+        <h2 class="h-sub">Players</h2>
+        <ol class="seat-list" id="local-seats"></ol>
+        <button type="button" class="btn ghost small" id="local-add">Add a player</button>
+      </div>
 
-      <div class="options" id="local-options"></div>
-
-      <div class="setup-foot">
-        <button type="button" class="btn primary big" id="local-start">Start game</button>
-        <button type="button" class="link" data-rules>How to play</button>
+      <div class="setup-col">
+        <h2 class="h-sub">Game settings</h2>
+        <div class="options" id="local-options"></div>
+        <div class="setup-foot">
+          <button type="button" class="btn primary big" id="local-start">Start game</button>
+          <button type="button" class="link" data-rules>How to play</button>
+        </div>
       </div>
     </div>
   </section>
 
   <!-- Online lobby -->
   <section id="lobby" class="screen setup" hidden>
-    <div class="setup-panel">
-      <button type="button" class="link back" id="lobby-leave">Leave room</button>
-      <div class="room-head">
-        <div>
-          <p class="sub">Room code</p>
-          <p class="room-code" id="lobby-code"></p>
+    <div class="setup-panel lobby-panel">
+      <div class="setup-head">
+        <button type="button" class="link back" id="lobby-leave">Leave room</button>
+        <div class="room-head">
+          <div>
+            <p class="sub">Room code</p>
+            <p class="room-code" id="lobby-code"></p>
+          </div>
+          <div class="room-share">
+            <button type="button" class="btn small" id="lobby-copy">Copy invite link</button>
+            <button type="button" class="btn small ghost" id="lobby-share" hidden>Share</button>
+          </div>
         </div>
-        <div class="room-share">
-          <button type="button" class="btn small" id="lobby-copy">Copy invite link</button>
-          <button type="button" class="btn small ghost" id="lobby-share" hidden>Share</button>
-        </div>
+        <p class="sub" id="lobby-status"></p>
       </div>
-      <p class="sub" id="lobby-status"></p>
 
-      <h2 class="h-sub" id="lobby-count">Players</h2>
-      <ol class="seat-list" id="lobby-seats"></ol>
-      <button type="button" class="btn ghost small" id="lobby-bot" hidden>Add a bot</button>
+      <div class="setup-col">
+        <h2 class="h-sub" id="lobby-count">Players</h2>
+        <ol class="seat-list" id="lobby-seats"></ol>
+        <button type="button" class="btn ghost small" id="lobby-bot" hidden>Add a bot</button>
+      </div>
 
-      <section class="voice-block" id="lobby-voice" aria-label="Voice chat" hidden>
-        <h2 class="h-sub">Voice chat</h2>
-        <div id="lobby-voice-body"></div>
-      </section>
+      <div class="setup-col">
+        <h2 class="h-sub">You</h2>
+        <div class="me-block" id="lobby-me"></div>
+        <section class="voice-block" id="lobby-voice" aria-label="Voice chat" hidden>
+          <h2 class="h-sub">Voice chat</h2>
+          <div id="lobby-voice-body"></div>
+        </section>
+      </div>
 
-      <div class="me-block" id="lobby-me"></div>
-
-      <div class="options" id="lobby-options"></div>
-
-      <div class="setup-foot">
-        <button type="button" class="btn primary big" id="lobby-start" hidden>Start game</button>
-        <p class="sub" id="lobby-wait"></p>
-        <button type="button" class="link" data-rules>How to play</button>
+      <div class="setup-col">
+        <h2 class="h-sub">Game settings</h2>
+        <div class="options" id="lobby-options"></div>
+        <div class="setup-foot">
+          <button type="button" class="btn primary big" id="lobby-start" hidden>Start game</button>
+          <p class="sub" id="lobby-wait"></p>
+          <button type="button" class="link" data-rules>How to play</button>
+        </div>
       </div>
     </div>
   </section>
