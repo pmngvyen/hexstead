@@ -1,10 +1,34 @@
 // Heuristic computer players. botAction(state, seat) returns the next action
 // for that seat, or null when the bot is waiting on someone else.
+//
+// Every bot plays one of four styles, picked when the game starts (a different mix each game):
+//   builder - balanced: spreads out with settlements, upgrades to cities, buys cards with spare cash
+//   roads   - goes for Longest Road: settles on brick and lumber and keeps extending its longest road
+//   army    - goes for Largest Army: settles on ore, grain and wool, buys development cards and plays knights
+//   cities  - city planner: settles on ore and grain, upgrades to cities first, then buys cards
+// All of them build towards whatever they can complete soonest, trade with the bank and players for
+// what they're missing, and aim the robber at whoever is winning.
 
 import * as E from './engine.js';
 
 const { RESOURCES, COSTS, PIPS, TERRAIN_RESOURCE } = E;
-const WEIGHT = { brick: 1.05, lumber: 1.05, wool: 0.85, grain: 1.0, ore: 1.0 };
+
+export const STYLES = {
+  builder: { label: 'Builder', tag: 'Builder', about: 'builds steadily: settlements, then cities', weight: { brick: 1.05, lumber: 1.05, wool: 0.85, grain: 1.0, ore: 1.0 }, pri: { city: 0, settlement: 0.3, road: 0.6, dev: 1.6 }, devHand: 8, knight: 0.25 },
+  roads: { label: 'Road builder', tag: 'Roads', about: 'goes for Longest Road', weight: { brick: 1.2, lumber: 1.2, wool: 0.9, grain: 1.0, ore: 0.95 }, pri: { city: 0.2, settlement: 0.2, road: 0.1, dev: 2.0 }, devHand: 8, knight: 0.2 },
+  army: { label: 'General', tag: 'Army', about: 'goes for Largest Army with knights', weight: { brick: 0.85, lumber: 0.85, wool: 1.2, grain: 1.15, ore: 1.3 }, pri: { city: 0.3, settlement: 0.5, road: 1.0, dev: -0.3 }, devHand: 3, knight: 1 },
+  cities: { label: 'City planner', tag: 'Cities', about: 'goes for cities and development cards', weight: { brick: 0.8, lumber: 0.8, wool: 0.8, grain: 1.3, ore: 1.4 }, pri: { city: -0.4, settlement: 0.7, road: 1.0, dev: 0.5 }, devHand: 6, knight: 0.3 },
+};
+
+/** This bot's style. A seat handed to a bot mid-game (no style recorded) gets one from its id. */
+export function styleOf(s, seat) {
+  const p = s.players[seat];
+  if (p && STYLES[p.style]) return p.style;
+  let h = 0;
+  for (const c of String(p ? p.id : seat)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return E.BOT_STYLES[h % E.BOT_STYLES.length];
+}
+const cfg = (s, seat) => STYLES[styleOf(s, seat)];
 
 function production(s, seat) {
   const geo = E.geoOf(s);
@@ -21,6 +45,7 @@ function production(s, seat) {
 
 function vertexValue(s, seat, v, prod = production(s, seat)) {
   const geo = E.geoOf(s);
+  const WEIGHT = cfg(s, seat).weight;
   let score = 0;
   const kinds = new Set();
   for (const h of geo.vertices[v].hexes) {
@@ -88,14 +113,46 @@ function missing(res, cost) {
   return m;
 }
 
+// ---- Longest Road (road builders)
+/** Road builders keep extending until Longest Road is theirs, and again whenever someone draws level. */
+function wantsLongestRoad(s, seat) {
+  if (styleOf(s, seat) !== 'roads' || s.players[seat].roads <= 0) return false;
+  const mine = E.longestRoadFor(s, seat);
+  const best = Math.max(0, ...s.players.map((_, i) => (i === seat ? 0 : E.longestRoadFor(s, i))));
+  return s.longestRoad !== seat || mine <= best;
+}
+/** The legal road that adds the most to this bot's longest road (heading for good spots on ties). */
+function bestLengthRoad(s, seat) {
+  const legal = E.legalRoads(s, seat);
+  if (!legal.length) return null;
+  const base = E.longestRoadFor(s, seat);
+  const target = roadTarget(s, seat);
+  let best = null;
+  for (const e of legal) {
+    const len = E.longestRoadFor({ ...s, roads: { ...s.roads, [e]: seat } }, seat);
+    const score = (len - base) * 3 + (target && target.edge === e ? 2.5 : 0) + Math.random() * 0.2;
+    if (!best || score > best.score) best = { edge: e, score };
+  }
+  return best.edge;
+}
+
+// ---- Largest Army (generals)
+function wantsArmy(s, seat) {
+  if (styleOf(s, seat) !== 'army') return false;
+  const holder = s.largestArmy;
+  return holder !== seat || s.players[seat].knights < Math.max(0, ...s.players.map((o, i) => (i === seat ? 0 : o.knights))) + 2;
+}
+
 function goal(s, seat) {
   const p = s.players[seat];
+  const st = cfg(s, seat);
   const cands = [];
   const spots = p.settlements > 0 ? E.legalSettlements(s, seat) : [];
-  if (p.cities > 0 && E.legalCities(s, seat).length) cands.push({ kind: 'city', cost: COSTS.city, pri: 0 });
-  if (spots.length) cands.push({ kind: 'settlement', cost: COSTS.settlement, pri: 0.3 });
-  else if (p.settlements > 0 && p.roads > 0 && roadTarget(s, seat)) cands.push({ kind: 'road', cost: COSTS.road, pri: 0.6 });
-  if (s.deck.length) cands.push({ kind: 'dev', cost: COSTS.dev, pri: 1.6 });
+  if (p.cities > 0 && E.legalCities(s, seat).length) cands.push({ kind: 'city', cost: COSTS.city, pri: st.pri.city });
+  if (spots.length) cands.push({ kind: 'settlement', cost: COSTS.settlement, pri: st.pri.settlement });
+  else if (p.settlements > 0 && p.roads > 0 && roadTarget(s, seat)) cands.push({ kind: 'road', cost: COSTS.road, pri: st.pri.road });
+  if (wantsLongestRoad(s, seat) && !cands.some(c => c.kind === 'road')) cands.push({ kind: 'road', cost: COSTS.road, pri: st.pri.road });
+  if (s.deck.length) cands.push({ kind: 'dev', cost: COSTS.dev, pri: st.pri.dev + (styleOf(s, seat) === 'army' && !wantsArmy(s, seat) ? 1.2 : 0) });
   if (!cands.length) return null;
   cands.forEach(c => (c.miss = E.totalRes(missing(p.res, c.cost)) + c.pri));
   cands.sort((a, b) => a.miss - b.miss);
@@ -227,7 +284,7 @@ function pickPlay(s, seat, g) {
   if (playable.includes('knight')) {
     const holder = s.largestArmy;
     const army = p.knights + 1 >= 3 && holder !== seat && (holder === null || p.knights + 1 > s.players[holder].knights);
-    if (robberHurtsMe(s, seat) || army || Math.random() < 0.25) return { type: 'playDev', card: 'knight' };
+    if (robberHurtsMe(s, seat) || army || wantsArmy(s, seat) || Math.random() < cfg(s, seat).knight) return { type: 'playDev', card: 'knight' };
   }
   if (s.phase !== 'main') return null;
   if (playable.includes('monopoly')) {
@@ -248,26 +305,52 @@ function pickPlay(s, seat, g) {
       if (RESOURCES.every(k => s.bank[k] >= tally[k])) return { type: 'playDev', card: 'yearOfPlenty', res: want };
     }
   }
-  if (playable.includes('roadBuilding') && p.roads > 0 && roadTarget(s, seat)) return { type: 'playDev', card: 'roadBuilding' };
+  if (playable.includes('roadBuilding') && p.roads > 0 && (roadTarget(s, seat) || wantsLongestRoad(s, seat))) return { type: 'playDev', card: 'roadBuilding' };
   return null;
 }
 
 function buildStep(s, seat, g, special) {
   const p = s.players[seat];
-  if (E.hasRes(p.res, COSTS.city) && p.cities > 0) {
+  const st = cfg(s, seat);
+  const can = cost => E.hasRes(p.res, cost);
+  const city = () => {
+    if (!can(COSTS.city) || p.cities <= 0) return null;
     const v = bestCity(s, seat);
-    if (v !== null && v !== undefined) return { type: 'build', kind: 'city', vertex: v };
-  }
-  if (E.hasRes(p.res, COSTS.settlement) && p.settlements > 0) {
+    return v !== null && v !== undefined ? { type: 'build', kind: 'city', vertex: v } : null;
+  };
+  const settlement = () => {
+    if (!can(COSTS.settlement) || p.settlements <= 0) return null;
     const v = bestSettlement(s, seat);
-    if (v !== null && v !== undefined) return { type: 'build', kind: 'settlement', vertex: v };
-  }
-  if (E.hasRes(p.res, COSTS.road) && p.roads > 0 && g && g.kind === 'road') {
-    const t = roadTarget(s, seat);
-    if (t) return { type: 'build', kind: 'road', edge: t.edge };
-  }
-  if (E.hasRes(p.res, COSTS.dev) && s.deck.length) {
-    if ((g && g.kind === 'dev') || E.totalRes(p.res) >= 8) return { type: 'buyDev' };
+    return v !== null && v !== undefined ? { type: 'build', kind: 'settlement', vertex: v } : null;
+  };
+  const road = () => {
+    if (!can(COSTS.road) || p.roads <= 0) return null;
+    if (wantsLongestRoad(s, seat)) {
+      const e = bestLengthRoad(s, seat);
+      if (e !== null && e !== undefined) return { type: 'build', kind: 'road', edge: e };
+    }
+    if (g && g.kind === 'road') {
+      const t = roadTarget(s, seat);
+      if (t) return { type: 'build', kind: 'road', edge: t.edge };
+    }
+    return null;
+  };
+  const dev = () => {
+    if (!can(COSTS.dev) || !s.deck.length) return null;
+    const keen = wantsArmy(s, seat) && !(g && g.kind === 'settlement' && can(COSTS.settlement));
+    return keen || (g && g.kind === 'dev') || E.totalRes(p.res) >= st.devHand ? { type: 'buyDev' } : null;
+  };
+  const style = styleOf(s, seat);
+  const order = {
+    builder: [city, settlement, road, dev],
+    // once Longest Road is safely theirs, road builders build like everyone else
+    roads: wantsLongestRoad(s, seat) ? [settlement, road, city, dev] : [city, settlement, road, dev],
+    army: [city, settlement, dev, road],
+    cities: [city, dev, settlement, road],
+  }[style];
+  for (const step of order) {
+    const a = step();
+    if (a) return a;
   }
   // dump extra brick+lumber into roads when holding too many cards
   if (E.totalRes(p.res) >= 9 && E.hasRes(p.res, COSTS.road) && p.roads > 0) {
@@ -348,14 +431,14 @@ export function botAction(s, seat, opts = {}) {
   if (s.current !== seat) return null;
 
   if (s.phase === 'roll') {
-    const play = robberHurtsMe(s, seat) ? pickPlay(s, seat, null) : null;
+    const play = robberHurtsMe(s, seat) || wantsArmy(s, seat) ? pickPlay(s, seat, null) : null;
     if (play && play.card === 'knight') return play;
     return { type: 'roll' };
   }
   if (s.phase === 'robber') return bestRobberMove(s, seat);
   if (s.phase === 'roadBuilding') {
-    const t = roadTarget(s, seat);
-    const e = t ? t.edge : E.legalRoads(s, seat)[0];
+    const t = wantsLongestRoad(s, seat) ? null : roadTarget(s, seat);
+    const e = t ? t.edge : (bestLengthRoad(s, seat) ?? E.legalRoads(s, seat)[0]);
     return e === undefined ? { type: 'finishRoads' } : { type: 'placeRoad', edge: e };
   }
   if (s.phase !== 'main') return null;

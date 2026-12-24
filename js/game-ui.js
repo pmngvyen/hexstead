@@ -2,6 +2,7 @@
 // Works with any controller exposing { kind, state, seat, act(), onChange() }.
 
 import * as E from './engine.js';
+import { STYLES as BOT_STYLES, styleOf } from './bot.js';
 import { boardMarkup, viewBoxFor, colorHex, RES_COLOR, S as BOARD_UNIT } from './board-view.js';
 import { RES_GLYPH, DEV_GLYPH, PIECE_GLYPH, UI } from './icons.js';
 import { esc, toast, openDialog, refreshDialogs, closeAllDialogs, copyText } from './dom.js';
@@ -55,21 +56,16 @@ const TEMPLATE = `
     <div class="actions"></div>
   </section>
   <aside class="g-side">
-    <div class="tabs" role="tablist">
-      <button type="button" role="tab" data-tab="log" aria-selected="true">Game log</button>
-      <button type="button" role="tab" data-tab="chat" aria-selected="false" hidden>Chat <span class="unread" hidden></span></button>
-    </div>
-    <ol class="log" data-pane="log"></ol>
-    <div class="chat" data-pane="chat" hidden>
-      <ol class="chat-list"></ol>
-      <form class="chat-form" autocomplete="off">
-        <input type="text" name="msg" maxlength="200" placeholder="Message the table" aria-label="Chat message">
-        <button type="submit" class="btn small">Send</button>
-      </form>
-    </div>
+    <h2 class="feed-title">Game log</h2>
+    <ol class="feed" aria-label="Game log"></ol>
+    <form class="chat-form" autocomplete="off" hidden>
+      <input type="text" name="msg" maxlength="200" placeholder="Message the table" aria-label="Chat message">
+      <button type="submit" class="btn small">Send</button>
+    </form>
     <div class="bank"></div>
   </aside>
 </div>
+<div class="turn-edge" aria-hidden="true"></div>
 <div class="cover" hidden></div>`;
 
 // Only replace a region's markup when it actually changed, so taps aren't lost mid-update.
@@ -87,18 +83,19 @@ export function mountGame(root, ctrl, hooks = {}) {
     room: q('.g-room'), code: q('[data-code]'), turn: q('[data-turn]'),
     players: q('.g-players'), board: q('svg.board'), scroll: q('.board-scroll'), dice: q('.dice-tray'),
     prompt: q('.prompt'), offers: q('.offers'), hand: q('.hand'), actions: q('.actions'),
-    log: q('.log'), chat: q('.chat'), chatList: q('.chat-list'), chatForm: q('.chat-form'),
-    chatTab: q('[data-tab="chat"]'), unread: q('.unread'), bank: q('.bank'), cover: q('.cover'),
+    feed: q('.feed'), feedTitle: q('.feed-title'), chatForm: q('.chat-form'),
+    bank: q('.bank'), cover: q('.cover'), edge: q('.turn-edge'),
     voiceDock: q('.voice-dock'),
   };
   // tile art and patterns are drawn once; only the layer above them is redrawn as the game moves
   el.board.innerHTML = '<g class="board-layer"></g>';
   el.boardLayer = el.board.querySelector('.board-layer');
   const ui = {
-    mode: null, pending: null, zoom: 1, tab: 'log',
+    mode: null, pending: null, zoom: 1,
     lastLogI: null, flash: null, flashAt: 0, rollAt: 0, fresh: [],
     prevState: null, fxSeat: undefined, incoming: {},
-    wasWaiting: false, overShown: false, shownSeat: null, discardDlg: null, chatSeen: 0,
+    wasWaiting: false, overShown: false, shownSeat: null, discardDlg: null, devDlg: null,
+    autoDecline: new Map(), seenAt: new Map(), acting: false,
   };
   const unsubs = [];
   const S = () => ctrl.state;
@@ -116,17 +113,33 @@ export function mountGame(root, ctrl, hooks = {}) {
   if (online && ctrl.room) {
     el.room.hidden = false;
     el.code.textContent = ctrl.room.code;
-    el.chatTab.hidden = false;
   }
+  if (online && ctrl.chat) {
+    el.chatForm.hidden = false;
+    el.feedTitle.textContent = 'Game log & chat';
+    el.feed.setAttribute('aria-label', 'Game log and chat');
+  }
+  const clockNow = () => (ctrl.now ? ctrl.now() : Date.now());
 
   // ------------------------------------------------------------ actions
-  async function act(action) {
+  // A move that fails because the game moved on first (another player or a bot acted a moment
+  // earlier, or a double tap) isn't the player's mistake, so it fails quietly; only a real problem
+  // with an up-to-date screen shows a message.
+  async function act(action, seat) {
+    if (ui.acting) return false; // a move is already on its way; ignore the repeat tap
+    ui.acting = true;
+    const before = S() ? S().seq : null;
     try {
-      await ctrl.act(action);
+      await (seat === undefined ? ctrl.act(action) : ctrl.act(action, seat));
       return true;
     } catch (err) {
-      toast(err && err.message ? err.message : String(err), 'error');
+      const now = S() ? S().seq : null;
+      const stale = (err && err.seq !== undefined && err.seq !== before) || now !== before;
+      if (!stale) toast(err && err.message ? err.message : String(err), 'error');
+      render();
       return false;
+    } finally {
+      ui.acting = false;
     }
   }
 
@@ -216,8 +229,9 @@ export function mountGame(root, ctrl, hooks = {}) {
     renderVoice();
     renderBoard(s);
     renderConsole(s);
-    renderLog(s);
+    renderFeed(s);
     renderBank(s);
+    renderEdge(s);
     autoDialogs(s);
     refreshDialogs(s);
     if (moves) playTransfers(moves);
@@ -381,8 +395,7 @@ export function mountGame(root, ctrl, hooks = {}) {
     }
     // turn notifications
     const waiting = me() !== null && E.waitingOn(s).includes(me()) && s.phase !== 'over';
-    if (waiting && !ui.wasWaiting && online) {
-      if (s.phase === 'roll') toast('Your turn');
+    if (waiting && !ui.wasWaiting && online && s.phase === 'roll') {
       if (navigator.vibrate && document.visibilityState === 'visible') try { navigator.vibrate(60); } catch { /* not allowed */ }
     }
     ui.wasWaiting = waiting;
@@ -417,7 +430,7 @@ export function mountGame(root, ctrl, hooks = {}) {
       return `<li class="${cls.join(' ')}" style="--pc:${color(i)}"${voice ? ` data-uid="${esc(p.id)}"` : ''}>
         <span class="pl-swatch" aria-hidden="true"></span>
         <div class="pl-main">
-          <div class="pl-name"><span class="pl-n">${esc(p.name)}</span>${voice ? voiceBadge(voice, p.id) : ''}${i === me() ? '<span class="pl-tag">you</span>' : ''}${p.bot ? `<span class="pl-tag bot" title="Computer player">${UI.bot}bot</span>` : ''}${online && !p.bot && !isOn ? '<span class="pl-tag off">away</span>' : ''}${waiting}</div>
+          <div class="pl-name"><span class="pl-n">${esc(p.name)}</span>${voice ? voiceBadge(voice, p.id) : ''}${i === me() ? '<span class="pl-tag">you</span>' : ''}${p.bot ? botTag(s, i) : ''}${online && !p.bot && !isOn ? '<span class="pl-tag off">away</span>' : ''}${waiting}</div>
           <div class="pl-stats">
             <span title="Resource cards">${UI.cards}${E.totalRes(p.res)}</span>
             <span title="Development cards in hand">${UI.dev}${p.dev.length}</span>
@@ -558,7 +571,7 @@ export function mountGame(root, ctrl, hooks = {}) {
     const devs = E.DEV_TYPES.filter(t => groups[t]).map(t => {
       const g = groups[t];
       const live = t !== 'vp' && devPlayable(s, seat, t) === null;
-      return `<button type="button" class="dcard${live ? ' live' : ''}" data-act="dev" data-card="${t}" title="${E.DEV_INFO[t].name}">
+      return `<button type="button" class="dcard${live ? ' live' : ''}" data-act="dev" data-card="${t}">
         ${DEV_GLYPH[t]}<span>${E.DEV_INFO[t].name}</span>${g.n > 1 ? `<b>×${g.n}</b>` : ''}
       </button>`;
     }).join('');
@@ -627,9 +640,36 @@ export function mountGame(root, ctrl, hooks = {}) {
     return `${parts.length ? `<div class="acts-row">${parts.join('')}</div>` : ''}${builds}${row.length ? `<div class="acts-row">${row.join('')}</div>` : ''}`;
   }
 
+  // Offers you can't take (you don't have the cards they want) are declined for you after 3 seconds.
+  const AUTO_DECLINE_MS = 3000;
+  function autoDecline(key, fire, text) {
+    let a = ui.autoDecline.get(key);
+    if (!a) {
+      a = { start: Date.now() };
+      a.timer = setTimeout(async () => {
+        try { await fire(); } catch { ui.autoDecline.delete(key); } // couldn't send: arm again on the next update
+      }, AUTO_DECLINE_MS);
+      ui.autoDecline.set(key, a);
+    }
+    a.live = true;
+    return `<span class="auto-note">${text}<i data-auto="${key}"></i></span>`;
+  }
+  const declineOffer = (id, who) => async () => {
+    const st = S(), o = st && st.offer;
+    if (!o || o.id !== id || st.phase !== 'main' || o.responses[who] || E.hasRes(st.players[who].res, o.want)) return;
+    const a = { type: 'respondTrade', id, accept: false };
+    await (who === me() ? ctrl.act(a) : ctrl.act(a, who));
+  };
+  const declineCounter = (from, id) => async () => {
+    const st = S(), c = st && st.counters && st.counters[from];
+    if (!c || c.id !== id || st.current !== me() || E.hasRes(st.players[me()].res, c.want)) return;
+    await ctrl.act({ type: 'rejectCounter', from });
+  };
+
   function renderOffers(s) {
     const seat = me();
     const out = [];
+    ui.autoDecline.forEach(a => { a.live = false; });
     if (s.phase === 'main' && seat !== null && seat !== undefined && !coverActive()) {
       const o = s.offer;
       if (o && s.current === seat) {
@@ -642,61 +682,106 @@ export function mountGame(root, ctrl, hooks = {}) {
           const st = r === 'accept'
             ? `<button type="button" class="btn small primary" data-act="confirm-trade" data-with="${i}">Trade with ${esc(p.name)}</button>`
             : r === 'decline' ? '<span class="muted">declined</span>'
-            : local ? `<span class="offer-acts"><button type="button" class="btn small" data-act="respond-for" data-seat="${i}" data-accept="1" ${has ? '' : `disabled title="${esc(p.name)} doesn’t have those cards"`}>${esc(p.name)} accepts</button><button type="button" class="btn small ghost" data-act="respond-for" data-seat="${i}" data-accept="0">Declines</button></span>`
+            : local && !has ? autoDecline(`o${o.id}:${i}`, declineOffer(o.id, i), `${esc(p.name)} doesn’t have those cards`)
+            : local ? `<span class="offer-acts"><button type="button" class="btn small" data-act="respond-for" data-seat="${i}" data-accept="1">${esc(p.name)} accepts</button><button type="button" class="btn small ghost" data-act="respond-for" data-seat="${i}" data-accept="0">Declines</button></span>`
             : '<span class="muted">thinking…</span>';
-          return `<li><span class="ptag" style="--pc:${color(i)}">${esc(p.name)}</span>${st}</li>`;
+          return `<li>${tag(i)}${st}</li>`;
         }).join('');
         out.push(`<div class="offer mine"><div class="offer-line">You offer ${resList(o.give)} for ${resList(o.want)}</div><ul class="responses">${rows}</ul><button type="button" class="link small" data-act="cancel-offer">Cancel offer</button></div>`);
       } else if (o && s.current !== seat) {
         const r = o.responses[seat];
         const can = E.hasRes(s.players[seat].res, o.want);
+        const auto = !r && !can ? autoDecline(`o${o.id}:${seat}`, declineOffer(o.id, seat), 'You don’t have those cards, so this declines on its own') : '';
         out.push(`<div class="offer incoming"><div class="offer-line">${tag(s.current)} offers ${resList(o.give)} for your ${resList(o.want)}</div>
           <div class="offer-acts">
-            <button type="button" class="btn small ${r === 'accept' ? 'primary' : ''}" data-act="respond" data-accept="1" ${can ? '' : 'disabled title="You don’t have those cards"'}>${r === 'accept' ? 'Accepted' : 'Accept'}</button>
+            <button type="button" class="btn small ${r === 'accept' ? 'primary' : ''}" data-act="respond" data-accept="1" ${can ? '' : 'disabled'}>${r === 'accept' ? 'Accepted' : 'Accept'}</button>
             <button type="button" class="btn small ${r === 'decline' ? 'primary' : 'ghost'}" data-act="respond" data-accept="0">${r === 'decline' ? 'Declined' : 'Decline'}</button>
             ${r === 'accept' ? `<span class="muted">Waiting for ${esc(name(s.current))}…</span>` : ''}
-          </div></div>`);
+          </div>${auto}</div>`);
       }
       for (const [from, c] of Object.entries(s.counters || {})) {
         const f = Number(from);
         if (s.current === seat) {
           const can = E.hasRes(s.players[seat].res, c.want);
+          const auto = can ? '' : autoDecline(`c${f}:${c.id}`, declineCounter(f, c.id), 'You don’t have those cards, so this declines on its own');
           out.push(`<div class="offer incoming"><div class="offer-line">${tag(f)} offers ${resList(c.give)} for your ${resList(c.want)}</div>
             <div class="offer-acts"><button type="button" class="btn small" data-act="accept-counter" data-from="${f}" ${can ? '' : 'disabled'}>Accept</button>
-            <button type="button" class="btn small ghost" data-act="reject-counter" data-from="${f}">Decline</button></div></div>`);
+            <button type="button" class="btn small ghost" data-act="reject-counter" data-from="${f}">Decline</button></div>${auto}</div>`);
         } else if (f === seat) {
           out.push(`<div class="offer mine"><div class="offer-line">You offered ${tag(s.current)} ${resList(c.give)} for ${resList(c.want)}</div>
             <button type="button" class="link small" data-act="withdraw-counter">Withdraw</button></div>`);
         }
       }
     }
+    // forget countdowns whose offer has gone (answered, withdrawn or traded)
+    for (const [key, a] of ui.autoDecline) if (!a.live) { clearTimeout(a.timer); ui.autoDecline.delete(key); }
     setHTML(el.offers, out.join(''));
     el.offers.hidden = !out.length;
+    // keep each countdown bar in step with its timer, even when the offer panel is redrawn
+    el.offers.querySelectorAll('[data-auto]').forEach(bar => {
+      const a = ui.autoDecline.get(bar.dataset.auto);
+      if (a) bar.style.animationDelay = `-${Math.min(AUTO_DECLINE_MS, Date.now() - a.start)}ms`;
+    });
   }
 
-  function renderLog(s) {
+  // ------------------------------------------------------------ game log and chat, in one feed
+  function logLine(e, seat) {
+    let m = esc(e.m);
+    if (e.secret && seat !== null && e.secret.to.includes(seat)) {
+      if (e.secret.res) m = m.replace('a card', `1 ${e.secret.res}`);
+      if (e.secret.dev) m += ` <span class="muted">(${esc(E.DEV_INFO[e.secret.dev].name)})</span>`;
+    }
+    if (e.k === 'roll' && e.d) m = m.replace(/rolled (\d+)/, (x, n) => `rolled <b class="num${n === '7' ? ' seven' : ''}">${n}</b>`);
+    m = m.replace('{o}', tag(e.o));
+    const who = e.p !== undefined && e.p !== null ? `${tag(e.p)} ` : '';
+    return `<li class="ev lk-${e.k || 'info'}">${who}${m}</li>`;
+  }
+  function chatLine(m) {
+    const s = S();
+    const seat = s ? s.players.findIndex(p => p.id === m.uid) : -1;
+    const who = seat >= 0 ? tag(seat) : `<b class="ptag">${esc(m.name)}</b>`;
+    return `<li class="msg">${who}<span class="msg-text">${esc(m.text)}</span></li>`;
+  }
+  const seenMsg = new WeakMap();
+  function msgTime(m) {
+    if (typeof m.at === 'number') return m.at;
+    if (!seenMsg.has(m)) seenMsg.set(m, clockNow());
+    return seenMsg.get(m);
+  }
+  function renderFeed(s = S()) {
+    if (!s) return;
     const seat = me();
-    // merge the synced tail into a longer local history
+    // merge the synced tail of the log into a longer local history
     const cache = ui.logCache || (ui.logCache = new Map());
     const lastI = s.log.length ? s.log[s.log.length - 1].i : -1;
-    if (lastI < (ui.logMax ?? -1)) cache.clear(); // a new game started
+    if (lastI < (ui.logMax ?? -1)) { cache.clear(); ui.seenAt.clear(); } // a new game started
     ui.logMax = lastI;
     for (const e of s.log) cache.set(e.i, e);
     if (cache.size > 300) [...cache.keys()].slice(0, cache.size - 300).forEach(k => cache.delete(k));
     const items = [...cache.values()].slice(-150).map(e => {
-      let m = esc(e.m);
-      if (e.secret && seat !== null && e.secret.to.includes(seat)) {
-        if (e.secret.res) m = m.replace('a card', `1 ${e.secret.res}`);
-        if (e.secret.dev) m += ` <span class="muted">(${esc(E.DEV_INFO[e.secret.dev].name)})</span>`;
-      }
-      if (e.k === 'roll' && e.d) m = m.replace(/rolled (\d+)/, (x, n) => `rolled <b class="num${n === '7' ? ' seven' : ''}">${n}</b>`);
-      m = m.replace('{o}', tag(e.o));
-      const who = e.p !== undefined && e.p !== null ? `${tag(e.p)} ` : '';
-      return `<li class="lk-${e.k || 'info'}">${who}${m}</li>`;
+      if (typeof e.at !== 'number' && !ui.seenAt.has(e.i)) ui.seenAt.set(e.i, clockNow());
+      return { at: typeof e.at === 'number' ? e.at : ui.seenAt.get(e.i), k: 0, n: e.i, html: logLine(e, seat) };
     });
-    const atBottom = el.log.scrollHeight - el.log.scrollTop - el.log.clientHeight < 40;
-    if (!setHTML(el.log, items.join(''))) return;
-    if (atBottom || !el.log.dataset.init) { el.log.scrollTop = el.log.scrollHeight; el.log.dataset.init = '1'; }
+    if (ctrl.chat) ctrl.chat.messages.forEach((m, n) => items.push({ at: msgTime(m), k: 1, n, html: chatLine(m) }));
+    items.sort((a, b) => a.at - b.at || a.k - b.k || a.n - b.n);
+    const atBottom = el.feed.scrollHeight - el.feed.scrollTop - el.feed.clientHeight < 40;
+    if (!setHTML(el.feed, items.map(x => x.html).join(''))) return;
+    if (atBottom || !el.feed.dataset.init) { el.feed.scrollTop = el.feed.scrollHeight; el.feed.dataset.init = '1'; }
+  }
+
+  // ------------------------------------------------------------ your-turn edge
+  // A quiet frame in your colour around the page while it's your turn (not while the device is
+  // being passed in a shared game).
+  function turnSeat(s) {
+    if (s.phase === 'over') return null;
+    if (s.phase === 'setup' || s.phase === 'special') return E.waitingOn(s)[0];
+    return s.current;
+  }
+  function renderEdge(s) {
+    const seat = me();
+    const on = seat !== null && seat !== undefined && turnSeat(s) === seat && !coverActive();
+    if (on) el.edge.style.setProperty('--pc', color(seat));
+    el.edge.classList.toggle('on', on);
   }
 
   function renderBank(s) {
@@ -793,7 +878,9 @@ export function mountGame(root, ctrl, hooks = {}) {
   }
 
   function openDev(type) {
-    const dlg = openDialog({ title: E.DEV_INFO[type].name, className: 'dev', refresh: () => draw() });
+    if (ui.devDlg) ui.devDlg.close(); // never stack two card sheets
+    const dlg = openDialog({ title: E.DEV_INFO[type].name, className: 'dev', refresh: () => draw(), onClose: () => { if (ui.devDlg === dlg) ui.devDlg = null; } });
+    ui.devDlg = dlg;
     const yop = E.emptyRes();
     let mono = null;
     function draw() {
@@ -931,18 +1018,42 @@ export function mountGame(root, ctrl, hooks = {}) {
     });
   }
 
+  // bots show their playing style on their badge
+  function botTag(s, i) {
+    const st = BOT_STYLES[styleOf(s, i)];
+    return `<span class="pl-tag bot" title="Computer player: ${st.about}">${UI.bot}${st.tag}</span>`;
+  }
+
+  const SPEED_HINT = { quick: 'About 3 seconds per bot turn', normal: 'About 10 seconds per bot turn', slow: 'About 25 seconds per bot turn' };
+  function speedHTML(s) {
+    const cur = s.settings.botSpeed || 'normal';
+    const btn = (k, label) => `<button type="button" data-speed="${k}" aria-pressed="${cur === k}">${label}</button>`;
+    return `<div class="menu-speed"><span class="menu-speed-label">Bot speed</span>
+      <div class="seg" role="group" aria-label="Bot speed">${btn('quick', 'Quick')}${btn('normal', 'Normal')}${btn('slow', 'Slow')}</div>
+      <p class="sub">${SPEED_HINT[cur]}</p></div>`;
+  }
+
   function openMenu() {
+    const s0 = S();
+    const speed = !!s0 && s0.phase !== 'over' && s0.players.some(p => p.bot) && me() !== null && me() !== undefined;
     const dlg = openDialog({
       title: 'Menu',
       className: 'menu',
-      body: `<div class="menu-list">
+      refresh: s => { const slot = dlg.body.querySelector('.menu-speed-slot'); if (slot && s) setHTML(slot, speedHTML(s)); },
+      body: `${speed ? `<div class="menu-speed-slot">${speedHTML(s0)}</div>` : ''}<div class="menu-list">
         <button type="button" class="btn" data-act="rules">How to play</button>
         ${online ? '<button type="button" class="btn" data-act="copy-link">Copy invite link</button>' : ''}
         ${online ? '<button type="button" class="btn" data-act="home">Leave room</button>' : '<button type="button" class="btn" data-act="home">Save and go home</button>'}
         ${!online ? '<button type="button" class="btn danger" data-act="abandon">End this game</button>' : ''}
       </div>`,
     });
-    dlg.body.addEventListener('click', e => {
+    dlg.body.addEventListener('click', async e => {
+      const sp = e.target.closest('[data-speed]');
+      if (sp) {
+        // changes the bots' pace for everyone; the menu stays open and updates when the change lands
+        if (sp.getAttribute('aria-pressed') !== 'true') await act({ type: 'setBotSpeed', speed: sp.dataset.speed });
+        return;
+      }
       const b = e.target.closest('[data-act]');
       if (!b) return;
       dlg.close();
@@ -989,10 +1100,7 @@ export function mountGame(root, ctrl, hooks = {}) {
       }
       case 'dev': openDev(b.dataset.card); break;
       case 'respond': await act({ type: 'respondTrade', id: s.offer && s.offer.id, accept: b.dataset.accept === '1' }); break;
-      case 'respond-for':
-        try { await ctrl.act({ type: 'respondTrade', id: s.offer && s.offer.id, accept: b.dataset.accept === '1' }, Number(b.dataset.seat)); }
-        catch (err) { toast(err.message, 'error'); }
-        break;
+      case 'respond-for': await act({ type: 'respondTrade', id: s.offer && s.offer.id, accept: b.dataset.accept === '1' }, Number(b.dataset.seat)); break;
       case 'confirm-trade': await act({ type: 'confirmTrade', id: s.offer && s.offer.id, with: Number(b.dataset.with) }); break;
       case 'cancel-offer': await act({ type: 'cancelOffer' }); break;
       case 'accept-counter': { const f = Number(b.dataset.from); await act({ type: 'acceptCounter', from: f, id: s.counters[f] && s.counters[f].id }); break; }
@@ -1004,11 +1112,14 @@ export function mountGame(root, ctrl, hooks = {}) {
     }
   }
 
-  root.addEventListener('click', e => {
+  // the game screen's root element outlives each game, so this handler must be removed on destroy;
+  // otherwise every later game handles each click twice (double moves, error pop-ups, stacked sheets)
+  const onRootClick = e => {
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled || !root.contains(b) || b.closest('.cover')) return;
     handleAct(b.dataset.act, b);
-  });
+  };
+  root.addEventListener('click', onRootClick);
 
   // voice chat
   el.voiceDock.addEventListener('click', e => {
@@ -1023,28 +1134,7 @@ export function mountGame(root, ctrl, hooks = {}) {
     }));
   }
 
-  // tabs
-  root.querySelector('.tabs').addEventListener('click', e => {
-    const b = e.target.closest('[data-tab]');
-    if (!b) return;
-    ui.tab = b.dataset.tab;
-    root.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-selected', String(x === b)));
-    root.querySelectorAll('[data-pane]').forEach(p => (p.hidden = p.dataset.pane !== ui.tab));
-    if (ui.tab === 'chat') { ui.chatSeen = ctrl.chat ? ctrl.chat.messages.length : 0; el.unread.hidden = true; el.chatList.scrollTop = el.chatList.scrollHeight; }
-  });
-
-  // chat
-  function renderChat() {
-    if (!ctrl.chat) return;
-    const msgs = ctrl.chat.messages;
-    el.chatList.innerHTML = msgs.map(m => {
-      const seat = S().players.findIndex(p => p.id === m.uid);
-      const who = seat >= 0 ? tag(seat) : `<b class="ptag">${esc(m.name)}</b>`;
-      return `<li>${who} ${esc(m.text)}</li>`;
-    }).join('') || '<li class="muted">No messages yet.</li>';
-    el.chatList.scrollTop = el.chatList.scrollHeight;
-    if (ui.tab !== 'chat' && msgs.length > ui.chatSeen) { el.unread.hidden = false; el.unread.textContent = String(msgs.length - ui.chatSeen); }
-  }
+  // chat: messages appear in the same feed as the game log
   el.chatForm.addEventListener('submit', async e => {
     e.preventDefault();
     const input = el.chatForm.elements.msg;
@@ -1053,7 +1143,7 @@ export function mountGame(root, ctrl, hooks = {}) {
     input.value = '';
     try { await ctrl.chat.send(text); } catch (err) { toast(err.message || 'Message not sent', 'error'); }
   });
-  if (ctrl.chat) { ui.chatSeen = ctrl.chat.messages.length; unsubs.push(ctrl.chat.onChange(renderChat)); renderChat(); }
+  if (ctrl.chat) unsubs.push(ctrl.chat.onChange(() => renderFeed()));
 
   // keyboard: Escape cancels build mode
   const onKey = e => {
@@ -1070,7 +1160,10 @@ export function mountGame(root, ctrl, hooks = {}) {
     destroy() {
       cancelEffects();
       unsubs.forEach(u => u && u());
+      root.removeEventListener('click', onRootClick);
       document.removeEventListener('keydown', onKey);
+      ui.autoDecline.forEach(a => clearTimeout(a.timer));
+      ui.autoDecline.clear();
       closeAllDialogs();
       document.title = 'Hexstead';
       root.innerHTML = '';

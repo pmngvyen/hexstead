@@ -420,7 +420,7 @@ svg.board { display: block; width: 100%; height: 100%; min-width: 100%; touch-ac
 .prompt.mine { padding-left: 12px; border-left: 4px solid var(--foam); }
 .prompt-acts { display: flex; gap: 8px; }
 .prompt-hint { font-size: 13px; color: var(--foam-3); }
-.ptag { font-weight: 700; color: var(--foam); padding: 0 3px 0 0; box-shadow: inset 0 -3px 0 var(--pc, var(--foam-3)); white-space: nowrap; }
+.ptag { font-weight: 700; color: var(--pc, var(--foam)); color: color-mix(in srgb, var(--pc, var(--foam)) 85%, #fff); white-space: nowrap; }
 
 .offers { display: grid; gap: 8px; }
 .offer { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--r-md); background: var(--sea-0); border: 1.5px dashed var(--sea-3); }
@@ -489,19 +489,18 @@ svg.board { display: block; width: 100%; height: 100%; min-width: 100%; touch-ac
 
 /* ------------------------------------------------------------------ side: tabs, log, chat, bank */
 
-.tabs { display: flex; gap: 4px; padding: 10px 12px 0; border-bottom: 1px solid var(--sea-2); }
-.tabs button { position: relative; border: 0; background: none; padding: 8px 10px; font-weight: 700; color: var(--foam-3); border-bottom: 3px solid transparent; }
-.tabs button[aria-selected="true"] { color: var(--foam); border-bottom-color: var(--foam); }
-.unread { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 4px; border-radius: 99px; background: var(--sand); color: var(--ink); font-size: 11px; }
-.log, .chat-list { list-style: none; margin: 0; padding: 10px 14px; overflow-y: auto; font-size: 14px; display: grid; align-content: start; gap: 5px; }
-.log { flex: 1; min-height: 0; }
-.log li { color: var(--foam-2); }
-.log .lk-roll { color: var(--foam); margin-top: 6px; }
-.log .lk-award, .log .lk-win { color: var(--sand); font-weight: 700; }
-.log .num { font-family: var(--display); font-stretch: 85%; font-size: 16px; color: var(--foam); }
-.log .num.seven { color: var(--danger); }
-.chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.chat-list { flex: 1; min-height: 0; }
+.feed-title { margin: 0; padding: 12px 14px 10px; border-bottom: 1px solid var(--sea-2); font-size: 13px; font-weight: 700; letter-spacing: .02em; color: var(--foam-3); }
+.feed { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 10px 14px; overflow-y: auto; display: grid; align-content: start; gap: 3px; }
+/* game events: small and quiet */
+.feed .ev { font-size: 12.5px; line-height: 1.45; color: var(--foam-3); }
+.feed .ev.lk-roll { margin-top: 7px; color: var(--foam-2); }
+.feed .ev.lk-award, .feed .ev.lk-win { color: var(--sand); font-weight: 700; }
+.feed .ev .muted { color: inherit; opacity: .8; }
+.feed .num { font-family: var(--display); font-stretch: 85%; font-size: 14px; color: var(--foam); }
+.feed .num.seven { color: var(--danger); }
+/* what people say: full size, on a soft bubble */
+.feed .msg { margin: 5px 0; padding: 7px 11px; border-radius: 12px; background: var(--sea-2); font-size: 14.5px; line-height: 1.4; color: var(--foam); overflow-wrap: anywhere; justify-self: start; max-width: 100%; }
+.feed .msg .ptag { display: block; font-size: 12.5px; margin-bottom: 1px; }
 .chat-form { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--sea-2); }
 .chat-form input { flex: 1; min-width: 0; min-height: 40px; padding: 8px 10px; border-radius: var(--r-sm); border: 1.5px solid var(--sea-3); background: var(--sea-0); color: var(--foam); }
 .bank { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 14px calc(10px + var(--safe-b)); border-top: 1px solid var(--sea-2); font-size: 13px; }
@@ -571,6 +570,11 @@ dialog.sheet::backdrop { background: rgba(5, 16, 25, .62); }
 .dev-hero .ico { width: 44px; height: 44px; color: var(--sand); --glyph-cut: var(--sea-1); flex: none; }
 
 .menu-list { display: grid; gap: 8px; }
+.menu-speed { display: grid; gap: 8px; margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--sea-2); }
+.menu-speed-label { font-weight: 700; }
+.menu-speed .seg { display: flex; }
+.menu-speed .seg button { flex: 1; }
+.menu-speed .sub { margin: 0; font-size: 13px; }
 
 .ranking { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .ranking li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--sea-0); border-left: 6px solid var(--pc); }
@@ -669,6 +673,20 @@ dialog.sheet::backdrop { background: rgba(5, 16, 25, .62); }
 
 /* ------------------------------------------------------------------ toast */
 
+/* your turn: a thin, steady frame in your colour around the page; no glow, no pulsing */
+.turn-edge {
+  position: fixed; inset: 0; z-index: 30; pointer-events: none;
+  box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--pc, transparent) 70%, transparent), inset 0 0 18px color-mix(in srgb, var(--pc, transparent) 14%, transparent);
+  opacity: 0; transition: opacity .6s ease;
+}
+.turn-edge.on { opacity: 1; }
+
+/* offers you can't take decline on their own; the bar shows the 3 seconds running out */
+.auto-note { display: grid; gap: 5px; font-size: 12.5px; color: var(--foam-3); }
+.auto-note i { display: block; height: 3px; border-radius: 2px; background: var(--foam-3); opacity: .55; transform-origin: left; animation: auto-decline 3s linear both; }
+@keyframes auto-decline { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .auto-note i { animation: none; opacity: .3; } }
+
 .toast {
   position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top, 0px)); z-index: 60;
   transform: translate(-50%, -16px);
@@ -700,8 +718,7 @@ dialog.sheet::backdrop { background: rgba(5, 16, 25, .62); }
   .g-board .board-scroll { bottom: 48px; }
   .g-console { order: 3; padding: 12px 12px 14px; }
   .g-side { order: 4; border-left: 0; border-top: 1px solid var(--sea-2); }
-  .log, .chat { max-height: 46dvh; min-height: 220px; }
-  .chat .chat-list { max-height: 36dvh; }
+  .feed { max-height: 46dvh; min-height: 220px; }
 
   .plist { display: flex; gap: 8px; overflow-x: auto; padding-right: 10px; scrollbar-width: none; }
   .plist::-webkit-scrollbar { display: none; }

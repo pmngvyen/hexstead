@@ -4,10 +4,13 @@ An island-settling board game for 2–6 players that runs entirely in the browse
 
 - **Online rooms** through Firebase: create a room, share a 5-letter code or link, play from phones and laptops.
 - **5–6 player expansion**: a 30-hex island with 2 deserts, 11 harbors, 34 development cards, 24 of each resource and the special build phase.
-- **Bots** you can add to any game, online or on one device.
+- **Bots** you can add to any game, online or on one device. Each plays one of four styles (Builder, Road builder, General, City planner), so some go for Longest Road and some for Largest Army. They take about 10 seconds a turn; anyone can switch them to quick or slow from the game menu.
 - **Pass-and-play** on one device, with a cover screen between players so hands stay private.
 - **Voice chat** in online rooms: talk while you play, straight between players' browsers.
 - **Cards that fly into your hand** from the tile, player or bank they came from, so you always see what you got.
+- **One feed for the game log and chat**: quiet log lines with player names in their colours, and chat messages that stand out.
+- **A thin frame in your colour** around the screen while it's your turn.
+- **Trade offers you can't afford decline themselves** after 3 seconds.
 - A static site with no build step, so it can be hosted free on GitHub Pages.
 
 ---
@@ -94,7 +97,7 @@ Reloading the page is safe: you rejoin your seat automatically.
 | `index.html`, `css/style.css` | The page and its styles. |
 | `js/engine.js` | All game rules. Pure functions: `createGame()` and `applyAction(state, seat, action)`. |
 | `js/geometry.js` | Hex, corner and side layout for both island sizes. |
-| `js/bot.js`, `js/bot-runner.js` | Computer players. |
+| `js/bot.js`, `js/bot-runner.js` | Computer players: their four playing styles, and the pace they play at. |
 | `js/game-ui.js`, `js/board-view.js` | The game screen and the SVG board. |
 | `js/fx.js` | Cards flying between tiles, players and your hand. |
 | `js/online.js` | Firebase rooms: lobby, presence, chat, and moves applied inside database transactions. |

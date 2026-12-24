@@ -66,6 +66,11 @@ const expand = (counts) => Object.entries(counts).flatMap(([k, n]) => Array(n).f
 // ---------------------------------------------------------------- settings
 
 export const DEFAULT_SETTINGS = { expansion: false, vpTarget: 10, friendlyRobber: false, specialBuild: true, balancedBoard: true };
+// Computer players: each bot gets one playing style when the game starts, and everyone shares a
+// bot speed that can be changed during the game. (botSpeed lives only in the game state, not in
+// the room's lobby settings.)
+export const BOT_STYLES = ['builder', 'roads', 'army', 'cities'];
+export const BOT_SPEEDS = ['quick', 'normal', 'slow'];
 
 export function normalizeSettings(raw = {}, playerCount = 4) {
   const s = { ...DEFAULT_SETTINGS, ...raw };
@@ -74,6 +79,7 @@ export function normalizeSettings(raw = {}, playerCount = 4) {
   s.friendlyRobber = !!s.friendlyRobber;
   s.specialBuild = !!s.specialBuild;
   s.balancedBoard = s.balancedBoard !== false;
+  s.botSpeed = BOT_SPEEDS.includes(s.botSpeed) ? s.botSpeed : 'normal';
   return s;
 }
 
@@ -188,6 +194,13 @@ export function createGame({ players, settings }, rng = Math.random) {
     stats: { rolls: { 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0, 11: 0, 12: 0 }, played: { knight: 0, roadBuilding: 0, yearOfPlenty: 0, monopoly: 0 } },
     log: [],
   };
+  // a different mix of bot styles every game (drawn after the board and deck, so seeded boards stay the same)
+  const styles = shuffle([...BOT_STYLES], rng);
+  let k = 0;
+  state.players.forEach((p, i) => {
+    if (!p.bot) return;
+    p.style = BOT_STYLES.includes(players[i].style) ? players[i].style : styles[k++ % styles.length];
+  });
   log(state, { m: 'The island is ready. Place your first settlement and road.' });
   return state;
 }
@@ -339,8 +352,12 @@ export function longestRoadFor(s, seat) {
 
 // The synced log only keeps recent entries (it is most of the state's size); screens keep a longer local history.
 export const LOG_KEEP = 50;
+// Log entries carry a timestamp so the game log can be interleaved with chat. Online play sets this
+// to the server's clock so every player's entries line up with chat messages.
+let clock = () => Date.now();
+export function setClock(fn) { clock = typeof fn === 'function' ? fn : () => Date.now(); }
 export function log(s, entry) {
-  s.log.push({ i: (s.log.length ? s.log[s.log.length - 1].i + 1 : 0), t: s.turn, ...entry });
+  s.log.push({ i: (s.log.length ? s.log[s.log.length - 1].i + 1 : 0), t: s.turn, at: clock(), ...entry });
   if (s.log.length > LOG_KEEP) s.log.splice(0, s.log.length - LOG_KEEP);
 }
 
@@ -803,6 +820,15 @@ H.endTurn = (s, seat) => {
   } else {
     nextTurn(s);
   }
+};
+
+const SPEED_NAME = { quick: 'quick', normal: 'normal', slow: 'slow' };
+H.setBotSpeed = (s, seat, a) => {
+  need(BOT_SPEEDS.includes(a.speed), 'Unknown bot speed.');
+  need(!s.players[seat].bot, 'Only people can change the bot speed.');
+  if (s.settings.botSpeed === a.speed) return;
+  s.settings.botSpeed = a.speed;
+  log(s, { p: seat, m: `set the bots to ${SPEED_NAME[a.speed]} speed`, k: 'info' });
 };
 
 H.passSpecial = (s, seat) => {

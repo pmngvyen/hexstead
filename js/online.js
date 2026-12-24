@@ -12,7 +12,7 @@
 // two people acting at once can never overwrite each other.
 
 import { firebaseConfig } from './firebase-config.js';
-import { applyAction, createGame, DEFAULT_SETTINGS } from './engine.js';
+import { applyAction, createGame, DEFAULT_SETTINGS, setClock } from './engine.js';
 import { createBotRunner } from './bot-runner.js';
 import { PLAYER_COLORS } from './board-view.js';
 import { VoiceChat } from './voice.js';
@@ -22,6 +22,10 @@ const SDK = `https://www.gstatic.com/firebasejs/${SDK_VERSION}`;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const MAX_SEATS = 6;
 const BOT_NAMES = ['Ada', 'Bram', 'Cora', 'Dov', 'Esme', 'Finn', 'Gus', 'Hana', 'Ines', 'Jory'];
+// ?pace= in the address scales bot timing (used by tests; real players use the menu's bot speed)
+const PACE = (() => {
+  try { return Math.max(0.02, Math.min(3, Number(new URLSearchParams(location.search).get('pace')) || 1)); } catch { return 1; }
+})();
 
 export function isConfigured() {
   const c = firebaseConfig || {};
@@ -54,7 +58,11 @@ export function connect() {
       if (emu && emu.database) D.connectDatabaseEmulator(db, emu.database.host, emu.database.port);
       await auth.authStateReady();
       if (!auth.currentUser) await withTimeout(U.signInAnonymously(auth), 15000, 'Signing in to Firebase timed out. Check your connection and the apiKey in js/firebase-config.js.');
-      return { A, U, D, app, auth, db, uid: auth.currentUser.uid };
+      // keep game-log timestamps on the server's clock, the same clock chat messages use
+      let offset = 0;
+      D.onValue(D.ref(db, '.info/serverTimeOffset'), snap => { offset = Number(snap.val()) || 0; });
+      setClock(() => Date.now() + offset);
+      return { A, U, D, app, auth, db, uid: auth.currentUser.uid, now: () => Date.now() + offset };
     })().catch(err => {
       fbPromise = null;
       throw friendly(err);
@@ -137,6 +145,7 @@ export class Room {
       getState: () => this.game,
       enabled: () => this.isBotDriver(),
       act: (seat, action, seq) => this.act(action, seat, seq, true),
+      pace: PACE,
     });
     this.voice = new VoiceChat({
       D: fb.D, db: fb.db, base: `rooms/${code}`, uid: fb.uid,
@@ -341,9 +350,11 @@ export class Room {
   async transact(mutate, expectSeq) {
     const { D } = this.fb;
     let error = null;
+    let seenSeq;
     const res = await D.runTransaction(this.ref('game'), cur => {
       error = null;
       if (cur === null) return null; // not cached yet: the server will hand us the real value
+      seenSeq = cur.seq;
       if (expectSeq !== undefined && cur.seq !== expectSeq) { error = new Error('The game moved on. Try again.'); return undefined; }
       try {
         const next = mutate(JSON.parse(cur.state));
@@ -353,7 +364,11 @@ export class Room {
         return undefined;
       }
     }).catch(e => { throw friendly(e); });
-    if (!res.committed) throw error || new Error('That move didn’t go through. Try again.');
+    if (!res.committed) {
+      const e = error || new Error('That move didn’t go through. Try again.');
+      e.seq = seenSeq; // which game state the move was checked against, so the screen can tell a stale tap from a real mistake
+      throw e;
+    }
     if (res.snapshot.val() === null) throw new Error('There’s no game running in this room.');
   }
 
@@ -415,6 +430,7 @@ export class Room {
       get seat() { return room.mySeat; },
       room: { code: room.code, get isHost() { return room.isHost; }, get link() { return room.link; } },
       act: action => room.act(action),
+      now: () => (room.fb && room.fb.now ? room.fb.now() : Date.now()),
       onChange: fn => room.on('change', fn),
       isConnected: seat => { const p = room.game && room.game.players[seat]; return !!p && (p.bot || room.isOnline(p.id)); },
       chat: {

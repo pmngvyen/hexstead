@@ -428,5 +428,30 @@ test('roads cannot pass through a rival settlement', () => {
   throws(() => A(s, 0, { type: 'build', kind: 'road', edge: e2 }), /connect/);
 });
 
+test('bots get a mix of playing styles; people get none', () => {
+  const players = [{ id: 'h', name: 'Human', color: 'red' }, ...[1, 2, 3].map(i => ({ id: `b${i}`, name: `Bot ${i}`, color: 'blue', bot: true }))];
+  const s = E.createGame({ players, settings: {} });
+  eq(s.players[0].style, undefined, 'person');
+  const styles = s.players.slice(1).map(p => p.style);
+  ok(styles.every(x => E.BOT_STYLES.includes(x)), `unknown style in ${styles}`);
+  eq(new Set(styles).size, 3, 'three bots, three different styles');
+  // seeded boards are unchanged by the style draw: the same rng gives the same board
+  const a = E.createGame({ players, settings: {} }, seq(0.1, 0.5, 0.9, 0.3));
+  const b = E.createGame({ players: players.map(p => ({ ...p, bot: false })), settings: {} }, seq(0.1, 0.5, 0.9, 0.3));
+  eq(a.hexes, b.hexes, 'board');
+});
+
+test('anyone seated can change the bot speed; it is logged and validated', () => {
+  const players = [{ id: 'h', name: 'Human', color: 'red' }, { id: 'b', name: 'Bot', color: 'blue', bot: true }];
+  let s = E.createGame({ players, settings: {} });
+  eq(s.settings.botSpeed, 'normal');
+  s = A(s, 0, { type: 'setBotSpeed', speed: 'slow' });
+  eq(s.settings.botSpeed, 'slow');
+  ok(/set the bots to slow speed/.test(s.log[s.log.length - 1].m), 'logged');
+  throws(() => A(s, 0, { type: 'setBotSpeed', speed: 'warp' }), /Unknown bot speed/);
+  throws(() => A(s, 1, { type: 'setBotSpeed', speed: 'quick' }), /Only people/);
+  eq(E.createGame({ players, settings: { botSpeed: 'nonsense' } }).settings.botSpeed, 'normal');
+});
+
 console.log(`${passed} passed, ${fails.length} failed`);
 if (fails.length) { console.log(fails.join('\n\n')); process.exit(1); }
